@@ -8,6 +8,8 @@ import basicSsl from '@vitejs/plugin-basic-ssl';
 const useHttps = process.env.HTTPS === '1';
 
 export default defineConfig({
+  // caminhos relativos: funciona em qualquer subpasta (ex.: GitHub Pages em /segunda-voz/)
+  base: './',
   plugins: [react(), ...(useHttps ? [basicSsl()] : [])],
   worker: { format: 'es' },
   test: {
