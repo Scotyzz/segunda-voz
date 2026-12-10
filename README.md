@@ -1,0 +1,81 @@
+# Segunda Voz
+
+Protótipo web (mobile-first) que grava você cantando a melodia e gera a **segunda voz (harmonia) com a sua própria voz**, mudando o tom da gravação. Tudo roda no navegador, sem backend.
+
+## Como usar
+
+```bash
+npm install
+npm run dev        # http://localhost:5173 (o microfone funciona em localhost)
+npm test           # testes unitários (Vitest)
+npm run build      # build de produção em dist/
+```
+
+### Abrir no celular
+
+O microfone só funciona em **HTTPS** ou **localhost**. Opções:
+
+1. **Mesma rede Wi-Fi, com HTTPS de desenvolvimento**
+   ```bash
+   npm run dev:https          # vite --host com certificado autoassinado
+   ```
+   Abra no celular o endereço `https://192.168.x.x:5173` mostrado em "Network" e aceite o aviso de certificado.
+   (Com `npm run dev:host`, sem HTTPS, a página abre, mas o microfone fica bloqueado; o botão **Exemplo** funciona mesmo assim.)
+2. **Deploy na Vercel** (HTTPS automático): `npx vercel` na pasta do projeto, ou importe o repositório em vercel.com. Ela detecta o Vite sozinha (build `npm run build`, saída `dist`).
+3. **Túnel** (ex.: `npx cloudflared tunnel --url http://localhost:5173`): gera uma URL HTTPS pública temporária.
+
+## Fluxo
+
+1. (Opcional) escolher um playback MP3/WAV.
+2. Escolher o tom (Dó a Si, maior/menor), ou usar **Detectar tom** depois de gravar.
+3. Gravar com fone de ouvido. A voz é alinhada ao playback descontando a latência estimada; há um ajuste fino manual.
+4. Escolher a segunda voz: terça acima, terça abaixo, sexta abaixo, quinta acima ou oitava abaixo.
+5. Gerar e ouvir: só a 2ª voz / voz + 2ª voz / tudo + playback, com volume de cada faixa.
+6. Baixar em WAV (normalizado, com limitador).
+
+O botão **Exemplo** gera uma melodia sintética com timbre de voz e um playback de acordes, para testar sem microfone.
+
+## Arquitetura
+
+```
+src/
+  dsp/                 funções puras em TypeScript (testáveis sem navegador)
+    fft.ts             FFT radix-2
+    yin.ts             YIN com função diferença via FFT (frame 2048)
+    pitchTrack.ts      YIN frame a frame (hop 256), gate de voz, correção de oitava, medianas
+    segment.ts         segmentação em notas com histerese + estimativa de afinação global
+    music.ts           escalas, harmonia diatônica e tratamento de notas cromáticas
+    keyDetect.ts       Krumhansl-Schmuckler sobre histograma de classes de altura
+    psola.ts           TD-PSOLA com razão variável + casamento de envelope
+    harmonizer.ts      pipeline: análise → curva de semitons (rampas de 30 ms) → PSOLA
+    mix.ts / wav.ts    mixagem, normalização, limitador com lookahead, WAV 16 bits
+    synth.ts           melodia sintética do botão Exemplo
+  worker/              Web Worker que roda o DSP (com progresso) + cliente com Promises
+  audio/engine.ts      Web Audio: gravação via AudioWorklet, reprodução multipista
+  components/PianoRoll.tsx   piano roll em canvas (voz principal + segunda voz)
+public/recorder-worklet.js   AudioWorklet de gravação (timestamps por amostra)
+```
+
+### Processamento de áudio
+
+- **Pitch (YIN)**: a função diferença é calculada com energias acumuladas e uma correlação cruzada por FFT (2 FFTs de 2048 por frame), seguida de CMND, limiar absoluto (0,15) e interpolação parabólica. Frames de 2048 amostras, hop de 256.
+- **Suavização**: correção de saltos de oitava contra uma mediana de ~130 ms, mediana curta de 5 frames (preserva o vibrato), remoção de ilhas < 40 ms e preenchimento de buracos < 30 ms.
+- **Notas**: quantização em semitons com histerese (a nota só muda se o pitch se afastar > 0,6 semitom por ≥ 35 ms), descontando a afinação global do cantor; deslizes curtos de entrada/saída/passagem são unidos à nota vizinha.
+- **Harmonia diatônica**: cada nota anda N graus na escala (terça = ±2 graus, sexta abaixo = −5, quinta = +4), então a terça tem 3 ou 4 semitons conforme o grau. Nota fora da escala: entre os tamanhos cromáticos do intervalo, escolhe o que cai na escala; empates vão para o mais próximo do deslocamento das notas vizinhas.
+- **Afinação natural**: o deslocamento inteiro de cada nota é aplicado como razão `2^(semitons/12)` sobre a altura *realmente cantada*, então o vibrato e a expressão continuam (sem efeito autotune). As trocas entre notas viram rampas de ~30 ms.
+- **TD-PSOLA**: marcas de pitch sincronizadas com a forma de onda (pico inicial + rastreamento por correlação), grãos com janela de Hann assimétrica (reconstrução perfeita na razão 1) recolocados com espaçamento período/razão. Os grãos guardam a resposta do trato vocal, então os **formantes são preservados** (sem efeito esquilo). Trechos sem voz são copiados sem mudança. Depois o envelope de volume é casado com o original.
+- **Saída**: cada faixa é normalizada a −20 dBFS RMS; o WAV é normalizado a −16 dBFS RMS e passa por um limitador com lookahead e teto de −1 dBFS. Na reprodução ao vivo, um DynamicsCompressor funciona como limitador.
+
+### Latência
+
+O AudioWorklet envia cada bloco com o seu `currentFrame`, então o app sabe exatamente qual amostra gravada corresponde a qual instante do playback. A latência compensada é `baseLatency + outputLatency + latência de entrada` (quando o navegador informa), mais o ajuste manual salvo no aparelho.
+
+## Testes
+
+`npm test` cobre: YIN com senoides sintéticas (44,1/48 kHz) e sinais harmônicos, harmonia diatônica em Dó maior e Lá menor (incluindo notas cromáticas), detecção de tom (inclusive as 24 tonalidades e o áudio do exemplo), deslocamento real de pitch do PSOLA medido com YIN, preservação de formantes, segmentação do exemplo, limitador e WAV.
+
+## Limitações conhecidas
+
+- Deslocamentos grandes (quinta, oitava) soam mais artificiais que terças/sextas, como em todo PSOLA.
+- A harmonia usa a escala maior ou menor natural; não segue os acordes do playback.
+- Polifonia ou playback vazando para o microfone atrapalham a detecção de pitch (por isso o fone de ouvido).
