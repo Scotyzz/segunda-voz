@@ -108,3 +108,29 @@ input[type='range'] { width: 100%; accent-color: var(--accent); height: 32px; }
 .trim-row { grid-template-columns: 52px 1fr 48px; }
 .progress { display: flex; flex-direction: column; gap: 8px; }
 .progress .btn { align-self: flex-start; }
+
+/* ---- abas e modo "Aprender" ---- */
+[hidden] { display: none !important; }
+.mode { display: flex; flex-direction: column; gap: 14px; }
+.tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 14px; background: #0f172a; border: 1px solid #334155; border-radius: 14px; padding: 4px; }
+.tabs button { min-height: 48px; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font-weight: 700; font-size: 0.95rem; cursor: pointer; }
+.tabs button.on { background: linear-gradient(90deg, var(--accent), var(--accent-2)); color: #0b1220; }
+.mode-intro { margin: 0; color: var(--muted); line-height: 1.45; }
+.choices.two { grid-template-columns: 1fr 1fr; }
+.choices.two .choice { font-size: 0.95rem; padding: 0 12px; }
+.phrases { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.phrases li { border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; opacity: 0.65; }
+.phrases li.on { opacity: 1; border-color: #7c2d12; background: #1a120c; }
+.phrases li .btn { align-self: flex-start; }
+.phrase-head { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.phrase-head input { width: 22px; height: 22px; accent-color: var(--accent-2); }
+.phrase-title { flex: 1; font-weight: 700; }
+.phrase-title small { color: var(--muted); font-weight: 400; margin-left: 4px; }
+.phrase-notes { display: flex; flex-direction: column; gap: 4px; font-size: 0.95rem; line-height: 1.4; }
+.who { display: inline-block; min-width: 56px; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.who.lead { color: var(--accent); }
+.who.harm { color: var(--accent-2); }
+.score { font-weight: 700; font-variant-numeric: tabular-nums; color: #fbbf24; }
+.score.good, .result.good b { color: #4ade80; }
+.result { border-radius: 12px; padding: 12px 14px; background: #0f172a; border: 1px solid var(--line); font-size: 1.05rem; }
+.result b { color: #fbbf24; font-size: 1.3rem; }

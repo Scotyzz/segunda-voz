@@ -5,7 +5,7 @@
 class RecorderProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.size = 4096;
+    this.size = 2048;
     this.buf = new Float32Array(this.size);
     this.n = 0;
     this.startFrame = 0;

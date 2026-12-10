@@ -133,3 +133,13 @@ describe('Preservação de formantes', () => {
     expect(Math.abs(shifted - nativeE4)).toBeLessThan(Math.abs(resampled - nativeE4) / 2);
   });
 });
+
+describe('Mixagem — regressão do WAV vazio', () => {
+  it('faixa com volume 0 gera silêncio do tamanho certo, não um arquivo vazio', async () => {
+    const { mixTracks } = await import('../src/dsp/mix');
+    const [L, R] = mixTracks([{ channels: [new Float32Array(1000).fill(0.5)], gain: 0 }]);
+    expect(L.length).toBe(1000);
+    expect(R.length).toBe(1000);
+    expect(L.every((v) => v === 0)).toBe(true);
+  });
+});

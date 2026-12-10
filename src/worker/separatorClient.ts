@@ -7,8 +7,15 @@ export interface SeparateProgress {
   backend?: string;
 }
 
+export interface SeparationOutput {
+  instrumental: [Float32Array, Float32Array];
+  vocals: [Float32Array, Float32Array];
+  backend: string;
+  seconds: number;
+}
+
 export interface SeparateHandle {
-  promise: Promise<{ L: Float32Array; R: Float32Array; backend: string; seconds: number }>;
+  promise: Promise<SeparationOutput>;
   cancel(): void;
 }
 
@@ -16,7 +23,7 @@ export interface SeparateHandle {
 export function separateVocals(L: Float32Array, R: Float32Array, onProgress: (p: SeparateProgress) => void): SeparateHandle {
   const worker = new Worker(new URL('./separator.worker.ts', import.meta.url), { type: 'module' });
   let rejectFn: (e: Error) => void = () => {};
-  const promise = new Promise<{ L: Float32Array; R: Float32Array; backend: string; seconds: number }>((resolve, reject) => {
+  const promise = new Promise<SeparationOutput>((resolve, reject) => {
     rejectFn = reject;
     worker.onmessage = (ev: MessageEvent<SeparatorResponse>) => {
       const m = ev.data;

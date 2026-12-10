@@ -43,16 +43,24 @@ export class DspClient {
   }
 
   /** Analisa uma cópia do áudio (o original continua disponível na thread principal). */
-  async analyze(samples: Float32Array, sampleRate: number, onProgress?: Progress): Promise<Analysis> {
+  async analyze(samples: Float32Array, sampleRate: number, onProgress?: Progress, slot = 'main'): Promise<Analysis> {
     const copy = samples.slice();
-    const res = await this.call({ type: 'analyze', samples: copy, sampleRate }, onProgress, [copy.buffer]);
+    const res = await this.call({ type: 'analyze', samples: copy, sampleRate, slot }, onProgress, [copy.buffer]);
     if (res.type !== 'analyzed') throw new Error('Resposta inesperada do worker');
     return res.analysis;
   }
 
-  async harmonize(key: Key, harmony: HarmonyType, onProgress?: Progress): Promise<HarmonyRender> {
-    const res = await this.call({ type: 'harmonize', key, harmony }, onProgress);
+  async harmonize(key: Key, harmony: HarmonyType, onProgress?: Progress, slot = 'main'): Promise<HarmonyRender> {
+    const res = await this.call({ type: 'harmonize', key, harmony, slot }, onProgress);
     if (res.type !== 'harmonized') throw new Error('Resposta inesperada do worker');
     return res.result;
+  }
+
+  /** Cromagrama médio (12 classes de altura) de um áudio mono. */
+  async chroma(samples: Float32Array, sampleRate: number, onProgress?: Progress): Promise<number[]> {
+    const copy = samples.slice();
+    const res = await this.call({ type: 'chroma', samples: copy, sampleRate }, onProgress, [copy.buffer]);
+    if (res.type !== 'chroma') throw new Error('Resposta inesperada do worker');
+    return res.hist;
   }
 }

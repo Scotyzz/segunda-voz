@@ -10,9 +10,11 @@ export const dbToGain = (db: number) => Math.pow(10, db / 20);
 
 /** Soma as faixas num buffer estéreo. */
 export function mixTracks(tracks: MixTrack[]): [Float32Array, Float32Array] {
+  // o comprimento considera todas as faixas, mesmo as com volume 0 (senão o
+  // arquivo sairia vazio em vez de silencioso)
   let length = 0;
   for (const t of tracks) {
-    if (t.gain <= 0 || !t.channels.length) continue;
+    if (!t.channels.length) continue;
     length = Math.max(length, t.channels[0].length + (t.offset ?? 0));
   }
   const L = new Float32Array(Math.max(0, length));

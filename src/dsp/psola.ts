@@ -11,6 +11,17 @@ export interface PsolaParams {
   hop: number;
   /** Casa o envelope de volume do resultado com o original (padrão true). */
   matchEnvelope?: boolean;
+  /**
+   * Atraso (em amostras, por frame) da saída em relação ao original; pode ser
+   * negativo. Muda o "tempo" da voz sem mudar a altura (o PSOLA escolhe os grãos
+   * no instante t − atraso).
+   */
+  delays?: Float32Array;
+  /**
+   * Fator de formantes: 1 = preserva; 1,03 = formantes 3% mais agudos (outro
+   * "trato vocal"). Implementado comprimindo/esticando cada grão.
+   */
+  formant?: number;
   onProgress?: ProgressFn;
 }
 
@@ -25,6 +36,15 @@ function sampleCurve(curve: Float32Array, hop: number, t: number): number {
   if (!(a > 0)) return b;
   if (!(b > 0)) return a;
   return a + (pos - i) * (b - a);
+}
+
+/** Interpolação linear simples (aceita valores negativos). */
+function sampleLinear(curve: Float32Array, hop: number, t: number): number {
+  const pos = t / hop;
+  const i = Math.floor(pos);
+  if (i <= 0) return curve[0];
+  if (i >= curve.length - 1) return curve[curve.length - 1];
+  return curve[i] + (pos - i) * (curve[i + 1] - curve[i]);
 }
 
 /**
@@ -135,53 +155,74 @@ export function psola(params: PsolaParams): Float32Array {
   const marks = findPitchMarks(x, voicedMask, periodAt);
   onProgress?.(0.2);
 
+  const gamma = params.formant ?? 1;
   const addGrain = (src: number, dst: number, left: number, right: number) => {
     for (let n = -left; n < right; n++) {
       const d = dst + n;
       if (d < 0 || d >= L) continue;
-      const si = src + n;
-      if (si < 0 || si >= L) continue;
+      let v: number;
+      if (gamma === 1) {
+        const si = src + n;
+        if (si < 0 || si >= L) continue;
+        v = x[si];
+      } else {
+        // grão reamostrado: desloca o envelope espectral (formantes) por gamma
+        const pos = src + n * gamma;
+        const i0 = Math.floor(pos);
+        if (i0 < 0 || i0 + 1 >= L) continue;
+        v = x[i0] + (pos - i0) * (x[i0 + 1] - x[i0]);
+      }
       const w = n < 0 ? 0.5 - 0.5 * Math.cos((Math.PI * (n + left)) / left) : 0.5 + 0.5 * Math.cos((Math.PI * n) / right);
-      out[d] += w * x[si];
+      out[d] += w * v;
       wsum[d] += w;
     }
   };
 
+  const delays = params.delays;
+  const delayAt = (t: number) => (delays ? sampleLinear(delays, hop, t) : 0);
   const unvoicedHop = Math.max(32, Math.round(params.sampleRate * 0.004));
-  let t = 0;
-  let k = 0; // índice da marca mais próxima
+  let t = 0; // instante de saída (síntese)
+  let k = 0; // índice da marca mais próxima do instante de análise
   let wasVoiced = false;
   let lastReport = 0;
   while (t < L) {
-    const ti = Math.round(t);
-    if (ti >= L) break;
+    const d = delayAt(t);
+    let ta = t - d; // instante correspondente no original
+    const tai = Math.round(ta);
+    if (tai >= L) break;
+    if (tai < 0) {
+      t += unvoicedHop; // antes do início do original: silêncio
+      wasVoiced = false;
+      continue;
+    }
     let usedVoiced = false;
-    if (voicedMask[ti] && marks.length) {
-      while (k + 1 < marks.length && Math.abs(marks[k + 1] - t) <= Math.abs(marks[k] - t)) k++;
+    if (voicedMask[tai] && marks.length) {
+      while (k + 1 < marks.length && Math.abs(marks[k + 1] - ta) <= Math.abs(marks[k] - ta)) k++;
       if (!wasVoiced) {
         // ao entrar num trecho com voz, alinha com a primeira marca dele
         let j = k;
-        while (j < marks.length && marks[j] < ti) j++;
-        if (j < marks.length && voicedMask[marks[j]] && marks[j] - ti < 2 * periodAt(ti)) {
+        while (j < marks.length && marks[j] < tai) j++;
+        if (j < marks.length && voicedMask[marks[j]] && marks[j] - tai < 2 * periodAt(tai)) {
           k = j;
-          t = marks[j];
+          t += marks[j] - ta;
+          ta = marks[j];
         }
       }
       const mk = marks[k];
       const P = periodAt(mk);
-      if (Math.abs(mk - t) < 2 * P + 2) {
+      if (Math.abs(mk - ta) < 2 * P + 2) {
         const sameRegion = (a: number, b: number) => Math.abs(a - b) < 1.6 * P;
         const left = Math.max(1, k > 0 && sameRegion(marks[k - 1], mk) ? mk - marks[k - 1] : Math.round(P));
         const right = Math.max(1, k + 1 < marks.length && sameRegion(marks[k + 1], mk) ? marks[k + 1] - mk : Math.round(P));
         addGrain(mk, Math.round(t), left, right);
-        const ratio = Math.max(0.25, Math.min(4, sampleCurve(ratios, hop, t)));
+        const ratio = Math.max(0.25, Math.min(4, sampleCurve(ratios, hop, ta)));
         t += right / ratio;
         usedVoiced = true;
       }
     }
     if (!usedVoiced) {
-      addGrain(ti, ti, unvoicedHop, unvoicedHop);
-      t = ti + unvoicedHop;
+      addGrain(tai, Math.round(t), unvoicedHop, unvoicedHop);
+      t = Math.round(t) + unvoicedHop;
     }
     wasVoiced = usedVoiced;
     if (t - lastReport > L / 50) {
@@ -194,7 +235,18 @@ export function psola(params: PsolaParams): Float32Array {
   for (let i = 0; i < L; i++) if (wsum[i] > 1) out[i] /= wsum[i];
   onProgress?.(0.85);
 
-  if (params.matchEnvelope !== false) matchEnvelope(x, out, params.sampleRate);
+  if (params.matchEnvelope !== false) {
+    // a referência de volume também precisa estar atrasada
+    let ref = x;
+    if (delays) {
+      ref = new Float32Array(L);
+      for (let i = 0; i < L; i++) {
+        const j = Math.round(i - delayAt(i));
+        if (j >= 0 && j < L) ref[i] = x[j];
+      }
+    }
+    matchEnvelope(ref, out, params.sampleRate);
+  }
   onProgress?.(1);
   return out;
 }

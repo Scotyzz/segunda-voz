@@ -10,7 +10,13 @@ const CACHE = 'segunda-voz-modelos-v1';
 export type SeparatorRequest = { type: 'separate'; L: Float32Array; R: Float32Array; assetBase: string };
 export type SeparatorResponse =
   | { type: 'progress'; stage: 'download' | 'init' | 'separate'; value: number; etaSec?: number; backend?: string }
-  | { type: 'done'; L: Float32Array; R: Float32Array; backend: string; seconds: number }
+  | {
+      type: 'done';
+      instrumental: [Float32Array, Float32Array];
+      vocals: [Float32Array, Float32Array];
+      backend: string;
+      seconds: number;
+    }
   | { type: 'error'; message: string };
 
 const post = (msg: SeparatorResponse, transfer: Transferable[] = []) => self.postMessage(msg, transfer);
@@ -100,9 +106,16 @@ self.onmessage = async (ev: MessageEvent<SeparatorRequest>) => {
     const result = await separate(req.L, req.R, INST_HQ_3, run, (fraction) => {
       const elapsed = (performance.now() - t0) / 1000;
       post({ type: 'progress', stage: 'separate', value: fraction, etaSec: (elapsed / fraction) * (1 - fraction), backend: label() });
-    }, { wantVocals: false });
-    const [L, R] = result.instrumental;
-    post({ type: 'done', L, R, backend: label(), seconds: (performance.now() - t0) / 1000 }, [L.buffer, R.buffer]);
+    });
+    const inst = result.instrumental;
+    const voc = result.vocals!;
+    const seconds = (performance.now() - t0) / 1000;
+    post({ type: 'done', instrumental: inst, vocals: voc, backend: label(), seconds }, [
+      inst[0].buffer,
+      inst[1].buffer,
+      voc[0].buffer,
+      voc[1].buffer,
+    ]);
   } catch (e) {
     post({ type: 'error', message: e instanceof Error ? e.message : String(e) });
   }

@@ -1,6 +1,11 @@
 # Segunda Voz
 
-Protótipo web (mobile-first) que grava você cantando a melodia e gera a **segunda voz (harmonia) com a sua própria voz**, mudando o tom da gravação. Tudo roda no navegador, sem backend.
+Protótipo web (mobile-first) para cantar **segunda voz (harmonia)**. Tudo roda no navegador, sem backend. Tem duas abas:
+
+- **🎤 Aprender a 2ª voz**: você manda uma música, o app separa a voz do cantor, mostra onde a segunda voz encaixa e quais notas cantar, toca um guia e confere a sua afinação enquanto você canta por cima.
+- **🤖 Gerar com minha voz**: grava você cantando a melodia e gera a segunda voz com a sua própria voz, mudando o tom da gravação.
+
+Acesse em https://scotyzz.github.io/segunda-voz/ (deploy automático via GitHub Pages).
 
 ## Como usar
 
@@ -25,7 +30,18 @@ O microfone só funciona em **HTTPS** ou **localhost**. Opções:
 2. **Deploy na Vercel** (HTTPS automático): `npx vercel` na pasta do projeto, ou importe o repositório em vercel.com. Ela detecta o Vite sozinha (build `npm run build`, saída `dist`).
 3. **Túnel** (ex.: `npx cloudflared tunnel --url http://localhost:5173`): gera uma URL HTTPS pública temporária.
 
-## Fluxo
+## Fluxo: Aprender a 2ª voz
+
+1. Escolher a música (dá para recortar só o refrão, por exemplo) e tocar em **Analisar**. A IA separa a voz do cantor do instrumental.
+2. O app extrai a melodia do cantor (YIN + segmentação de notas) e detecta o tom, combinando o croma do instrumental (60%) com as notas da melodia (40%). Dá para trocar o tom e o tipo de segunda voz.
+3. A melodia é dividida em frases (pelos respiros). Cada frase ganha uma nota: notas longas e trechos que se repetem (refrão) recebem ★ e já vêm ligados; passagens rápidas ficam de fora. Para cada frase aparecem as notas do cantor e as **suas notas**, e dá para ouvir só aquela frase.
+4. Estudar com mixer (instrumental, voz do cantor, guia, sua voz). O guia pode ser a **própria voz do cantor** levada para a linha da segunda voz (PSOLA) ou um tom puro, e só toca nas frases ligadas.
+5. **Cantar por cima**: a sua altura aparece ao vivo no piano roll (linha branca, na oitava mais próxima da nota alvo). No fim sai a porcentagem de acerto (±½ semitom), no total e por frase.
+6. Ouvir junto e baixar o WAV com os volumes atuais.
+
+O botão **Exemplo (sem IA)** usa a melodia sintética já separada do playback, para testar sem baixar o modelo.
+
+## Fluxo: Gerar com minha voz
 
 1. (Opcional) escolher um playback MP3/WAV/M4A. Dá para ouvir, recortar só o trecho que você vai cantar e **tirar a voz do cantor** (com IA ou no modo rápido).
 2. Escolher o tom (Dó a Si, maior/menor), ou usar **Detectar tom** depois de gravar.

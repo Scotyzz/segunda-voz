@@ -13,6 +13,11 @@ export interface RecordOptions {
   onLevel?: (peak: number) => void;
   /** Chamado quando o playback termina (para parar a gravação automaticamente). */
   onPlaybackEnded?: () => void;
+  /**
+   * Recebe cada bloco gravado (~43 ms) com o instante, em segundos no tempo do
+   * playback, da sua primeira amostra — já descontada a latência.
+   */
+  onAudio?: (chunk: Float32Array, songTime: number, sampleRate: number) => void;
 }
 
 export interface PlayTrack {
@@ -136,12 +141,16 @@ export class AudioEngine {
     node.connect(mute).connect(ctx.destination);
 
     const chunks: Array<{ frame: number; data: Float32Array }> = [];
+    const clock = { zeroFrame: NaN }; // frame do AudioContext que corresponde ao instante 0 do playback
     let resolveDone!: () => void;
     const done = new Promise<void>((r) => (resolveDone = r));
     node.port.onmessage = (e) => {
       const msg = e.data;
       if (msg.type === 'chunk') {
         chunks.push({ frame: msg.frame, data: msg.data });
+        if (opts.onAudio && !Number.isNaN(clock.zeroFrame)) {
+          opts.onAudio(msg.data, (msg.frame - clock.zeroFrame) / ctx.sampleRate, ctx.sampleRate);
+        }
         if (opts.onLevel) {
           let p = 0;
           for (let i = 0; i < msg.data.length; i++) p = Math.max(p, Math.abs(msg.data[i]));
@@ -162,6 +171,7 @@ export class AudioEngine {
       playback.start(startTime);
     }
     const latencyMs = Math.max(0, this.estimateLatencyMs(stream) + (opts.latencyAdjustMs ?? 0));
+    clock.zeroFrame = Math.round(startTime * ctx.sampleRate) + Math.round((latencyMs / 1000) * ctx.sampleRate);
     this.rec = {
       stream,
       node,
@@ -208,7 +218,7 @@ export class AudioEngine {
   }
 
   /** Toca as faixas juntas, através de um limitador (evita clipping na soma). */
-  play(tracks: PlayTrack[], onEnded: () => void, offset = 0): PlayerHandle {
+  play(tracks: PlayTrack[], onEnded: () => void, offset = 0, duration?: number): PlayerHandle {
     const ctx = this.ctx!;
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -2;
@@ -242,7 +252,10 @@ export class AudioEngine {
           onEnded();
         }
       };
-      if (offset < s.buffer!.duration) s.start(start, offset);
+      if (offset < s.buffer!.duration) {
+        if (duration !== undefined) s.start(start, offset, duration);
+        else s.start(start, offset);
+      }
       else {
         remaining--;
       }
@@ -264,7 +277,7 @@ export class AudioEngine {
       setGain: (i, g) => {
         if (gains[i]) gains[i].gain.setTargetAtTime(g, ctx.currentTime, 0.02);
       },
-      position: () => Math.min(longest, Math.max(0, ctx.currentTime - start + offset)),
+      position: () => Math.min(duration !== undefined ? offset + duration : longest, Math.max(0, ctx.currentTime - start + offset)),
     };
   }
 }
