@@ -7,10 +7,21 @@ import { activeRms, dbToGain, mixTracks, normalize, type MixTrack } from './dsp/
 import { encodeWav } from './dsp/wav';
 import { generateExample } from './dsp/synth';
 import { PianoRoll } from './components/PianoRoll';
+import { isMono, removeCenter } from './dsp/karaoke';
+import { MDX_SAMPLE_RATE } from './dsp/separate';
+import { separateVocals, type SeparateHandle, type SeparateProgress } from './worker/separatorClient';
 
 type ListenMode = 'harmony' | 'voices' | 'all';
 type Take = { samples: Float32Array; sampleRate: number; origin: 'mic' | 'example'; latencyMs?: number };
 type Harmony = HarmonyRender & { key: Key; type: HarmonyType };
+type Playback = {
+  name: string;
+  buffer: AudioBuffer;
+  /** Versão antes de tirar a voz (para poder voltar). */
+  original?: { name: string; buffer: AudioBuffer };
+  vocalsRemoved?: 'ai' | 'quick';
+  info?: string;
+};
 
 const LISTEN_MODES: Array<{ id: ListenMode; label: string }> = [
   { id: 'harmony', label: 'Só a 2ª voz' },
@@ -22,6 +33,14 @@ const LATENCY_KEY = 'segunda-voz:latencyAdjust';
 
 const sameKey = (a: Key, b: Key) => a.tonic === b.tonic && a.mode === b.mode;
 const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const fmtEta = (s: number) => (s < 60 ? `${Math.max(5, Math.round(s / 5) * 5)} s` : `${Math.round(s / 60)} min`);
+
+function sepText(p: SeparateProgress): string {
+  if (p.stage === 'download') return `Baixando o modelo de IA (só na 1ª vez)… ${Math.round(p.value * 100)}%`;
+  if (p.stage === 'init') return 'Carregando o modelo de IA…';
+  const eta = p.value > 0 && p.etaSec !== undefined ? ` · faltam ~${fmtEta(p.etaSec)}` : ' · calculando o tempo…';
+  return `Tirando a voz… ${Math.round(p.value * 100)}%${eta}${p.backend ? ` · ${p.backend}` : ''}`;
+}
 
 function channelsOf(buf: AudioBuffer): Float32Array[] {
   return Array.from({ length: Math.min(2, buf.numberOfChannels) }, (_, i) => buf.getChannelData(i));
@@ -38,7 +57,12 @@ export default function App() {
   const dsp = useRef<DspClient | null>(null);
   if (!dsp.current) dsp.current = new DspClient();
 
-  const [playback, setPlayback] = useState<{ name: string; buffer: AudioBuffer } | null>(null);
+  const [playback, setPlayback] = useState<Playback | null>(null);
+  const [sep, setSep] = useState<{ text: string; value: number } | null>(null);
+  const sepHandle = useRef<SeparateHandle | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const preview = useRef<PlayerHandle | null>(null);
+  const [trim, setTrim] = useState<[number, number]>([0, 0]);
   const [key, setKey] = useState<Key>({ tonic: 0, mode: 'major' });
   const [keyInfo, setKeyInfo] = useState<string | null>(null);
   const [take, setTake] = useState<Take | null>(null);
@@ -60,7 +84,7 @@ export default function App() {
   const stopping = useRef(false);
 
   const secure = typeof window !== 'undefined' && window.isSecureContext;
-  const busy = recording || progress !== null;
+  const busy = recording || progress !== null || sep !== null;
 
   useEffect(() => localStorage.setItem(LATENCY_KEY, String(latencyAdjust)), [latencyAdjust]);
 
@@ -85,17 +109,106 @@ export default function App() {
   };
 
   // ---------- 1. playback ----------
+  const stopPreview = useCallback(() => {
+    preview.current?.stop();
+    preview.current = null;
+    setPreviewing(false);
+  }, []);
+
+  const changePlayback = (pb: Playback | null) => {
+    stopPreview();
+    setPlayback(pb);
+    if (pb) setTrim([0, pb.buffer.duration]);
+  };
+
   const onPlaybackFile = async (file: File | undefined) => {
     if (!file) return;
     setError(null);
     try {
       const buffer = await engine.current.decodeFile(file);
-      setPlayback({ name: file.name, buffer });
+      changePlayback({ name: file.name, buffer });
     } catch (e) {
-      setError('Não consegui abrir esse arquivo de áudio. Use MP3 ou WAV.');
+      setError('Não consegui abrir esse arquivo de áudio. Use MP3, WAV ou M4A.');
       console.error(e);
     }
   };
+
+  const togglePreview = () => {
+    if (!playback) return;
+    if (preview.current) return stopPreview();
+    stopPlayer();
+    preview.current = engine.current.play([{ buffer: playback.buffer, gain: 1 }], () => {
+      preview.current = null;
+      setPreviewing(false);
+    });
+    setPreviewing(true);
+  };
+
+  /** Recorta o playback (e a versão original, se houver) no trecho escolhido. */
+  const applyTrim = () => {
+    if (!playback) return;
+    const [a, b] = trim;
+    const cut = (buf: AudioBuffer) => {
+      const sr = buf.sampleRate;
+      const s0 = Math.floor(a * sr);
+      const s1 = Math.min(buf.length, Math.ceil(b * sr));
+      return engine.current.bufferFrom(channelsOf(buf).map((c) => c.slice(s0, s1)), sr);
+    };
+    changePlayback({
+      ...playback,
+      buffer: cut(playback.buffer),
+      original: playback.original && { ...playback.original, buffer: cut(playback.original.buffer) },
+    });
+  };
+
+  /** Tira a voz do cantor: com IA (MDX-Net no navegador) ou cancelando o centro. */
+  const removeVocals = async (mode: 'ai' | 'quick') => {
+    if (!playback) return;
+    setError(null);
+    stopPreview();
+    const eng = engine.current;
+    const ctx = await eng.ensure();
+    const base = playback.original ?? { name: playback.name, buffer: playback.buffer };
+    const sr = base.buffer.sampleRate;
+    const ch = channelsOf(base.buffer);
+    const L = ch[0];
+    const R = ch[1] ?? ch[0];
+    const name = `${base.name.replace(/\.[a-z0-9]+$/i, '')} (sem voz)`;
+    if (mode === 'quick') {
+      if (isMono(L, R)) {
+        setError('O modo rápido não funciona com áudio mono. Use o modo com IA.');
+        return;
+      }
+      const [a, b] = removeCenter(L, R, sr);
+      changePlayback({ name, buffer: eng.bufferFrom([a, b], sr), original: base, vocalsRemoved: 'quick', info: 'modo rápido' });
+      return;
+    }
+    setSep({ text: 'Preparando o áudio…', value: 0 });
+    try {
+      const [l44, r44] = await eng.resample([L, R], sr, MDX_SAMPLE_RATE);
+      const handle = separateVocals(l44, r44, (p) => setSep({ text: sepText(p), value: p.value }));
+      sepHandle.current = handle;
+      const res = await handle.promise;
+      const [a, b] = await eng.resample([res.L, res.R], MDX_SAMPLE_RATE, ctx.sampleRate);
+      changePlayback({
+        name,
+        buffer: eng.bufferFrom([a, b], ctx.sampleRate),
+        original: base,
+        vocalsRemoved: 'ai',
+        info: `IA · ${fmtTime(res.seconds)} na ${res.backend}`,
+      });
+    } catch (e) {
+      if (!(e instanceof Error && e.message === 'cancelado')) {
+        console.error(e);
+        setError(`Não consegui tirar a voz: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    } finally {
+      sepHandle.current = null;
+      setSep(null);
+    }
+  };
+
+  const cancelSeparation = () => sepHandle.current?.cancel();
 
   // ---------- análise ----------
   const runAnalysis = async (t: Take) => {
@@ -120,6 +233,7 @@ export default function App() {
   const startRecording = async () => {
     setError(null);
     stopPlayer();
+    stopPreview();
     stopping.current = false;
     try {
       const { latencyMs } = await engine.current.startRecording({
@@ -165,7 +279,7 @@ export default function App() {
     stopPlayer();
     const ctx = await engine.current.ensure();
     const song = generateExample(ctx.sampleRate);
-    setPlayback({ name: 'Playback do exemplo', buffer: engine.current.bufferFrom(song.backing, ctx.sampleRate) });
+    changePlayback({ name: 'Playback do exemplo', buffer: engine.current.bufferFrom(song.backing, ctx.sampleRate) });
     setKey(song.key);
     const t: Take = { samples: song.voice, sampleRate: ctx.sampleRate, origin: 'example' };
     setTake(t);
@@ -301,13 +415,69 @@ export default function App() {
       <section className="card">
         <h2><span className="step">1</span> Playback <small>(opcional)</small></h2>
         {playback ? (
-          <div className="file-row">
-            <span className="file-name">🎵 {playback.name} · {fmtTime(playback.buffer.duration)}</span>
-            <button className="btn small ghost" disabled={busy} onClick={() => setPlayback(null)}>Remover</button>
-          </div>
+          <>
+            <div className="file-row">
+              <span className="file-name">🎵 {playback.name} · {fmtTime(playback.buffer.duration)}</span>
+              <button className="btn small ghost" disabled={busy} onClick={() => changePlayback(null)}>Remover</button>
+            </div>
+            <button className="btn secondary block" disabled={busy} onClick={togglePreview}>
+              {previewing ? '■ Parar' : '▶ Ouvir playback'}
+            </button>
+
+            <details className="settings">
+              <summary>Recortar trecho</summary>
+              <p className="hint">Use só a parte que você vai cantar: a separação de voz fica bem mais rápida.</p>
+              <label className="slider-row trim-row">
+                <span className="slider-label">Início</span>
+                <input type="range" min={0} max={playback.buffer.duration} step={0.5} value={trim[0]}
+                  onChange={(e) => setTrim([Math.min(Number(e.target.value), trim[1] - 1), trim[1]])} />
+                <span>{fmtTime(trim[0])}</span>
+              </label>
+              <label className="slider-row trim-row">
+                <span className="slider-label">Fim</span>
+                <input type="range" min={0} max={playback.buffer.duration} step={0.5} value={trim[1]}
+                  onChange={(e) => setTrim([trim[0], Math.max(Number(e.target.value), trim[0] + 1)])} />
+                <span>{fmtTime(trim[1])}</span>
+              </label>
+              <button className="btn small secondary" disabled={busy || (trim[0] <= 0 && trim[1] >= playback.buffer.duration - 0.01)}
+                onClick={applyTrim}>
+                ✂ Recortar ({fmtTime(Math.max(0, trim[1] - trim[0]))})
+              </button>
+            </details>
+
+            <div className="sep-box">
+              <p className="sep-title">Tirar a voz do cantor</p>
+              {playback.vocalsRemoved ? (
+                <div className="file-row">
+                  <span className="hint">✅ Voz removida ({playback.info})</span>
+                  <button className="btn small ghost" disabled={busy}
+                    onClick={() => playback.original && changePlayback({ ...playback.original })}>
+                    Usar original
+                  </button>
+                </div>
+              ) : sep ? (
+                <div className="progress">
+                  <div className="progress-label">{sep.text}</div>
+                  <div className="progress-bar"><div style={{ width: `${sep.value * 100}%` }} /></div>
+                  <button className="btn small ghost" onClick={cancelSeparation}>Cancelar</button>
+                </div>
+              ) : (
+                <>
+                  <div className="sep-buttons">
+                    <button className="btn secondary" disabled={busy} onClick={() => void removeVocals('ai')}>🤖 Com IA</button>
+                    <button className="btn ghost" disabled={busy} onClick={() => void removeVocals('quick')}>⚡ Rápido</button>
+                  </div>
+                  <p className="hint">
+                    <b>Com IA</b>: melhor qualidade; baixa ~67 MB na 1ª vez e leva alguns minutos (bem menos em aparelhos
+                    com WebGPU). <b>Rápido</b>: instantâneo, mas só funciona quando a voz está no centro da mixagem.
+                  </p>
+                </>
+              )}
+            </div>
+          </>
         ) : (
           <label className={`btn secondary block ${busy ? 'disabled' : ''}`}>
-            Escolher música (MP3/WAV)
+            Escolher música (MP3/WAV/M4A)
             <input type="file" accept="audio/*,.mp3,.wav,.m4a" hidden disabled={busy}
               onChange={(e) => { void onPlaybackFile(e.target.files?.[0]); e.target.value = ''; }} />
           </label>

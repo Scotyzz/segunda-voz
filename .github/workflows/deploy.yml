@@ -25,6 +25,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      # modelo de separação de voz (UVR-MDX-NET Inst HQ 3, ~67 MB), publicado junto com o site
+      - uses: actions/cache@v4
+        with:
+          path: public/models
+          key: uvr-mdx-inst-hq3-v1
+      - run: npm run model
       - run: npm run build
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

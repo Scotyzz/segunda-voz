@@ -73,6 +73,21 @@ export class AudioEngine {
     return buf;
   }
 
+  /** Reamostra canais para outra taxa usando um OfflineAudioContext (alta qualidade). */
+  async resample(channels: Float32Array[], fromRate: number, toRate: number): Promise<Float32Array[]> {
+    if (fromRate === toRate) return channels.map((c) => c.slice());
+    const len = Math.max(1, Math.round((channels[0].length * toRate) / fromRate));
+    const off = new OfflineAudioContext(channels.length, len, toRate);
+    const buf = off.createBuffer(channels.length, channels[0].length, fromRate);
+    channels.forEach((c, i) => buf.copyToChannel(c as Float32Array<ArrayBuffer>, i));
+    const src = off.createBufferSource();
+    src.buffer = buf;
+    src.connect(off.destination);
+    src.start();
+    const out = await off.startRendering();
+    return Array.from({ length: channels.length }, (_, i) => out.getChannelData(i).slice());
+  }
+
   /**
    * Latência de ida e volta estimada: o que a pessoa ouve sai `outputLatency`
    * depois do agendado, e o que ela canta chega ao worklet `inputLatency` depois.

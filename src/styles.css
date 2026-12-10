@@ -101,3 +101,10 @@ input[type='range'] { width: 100%; accent-color: var(--accent); height: 32px; }
 .roll-legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -1px; margin-right: 4px; }
 
 .foot { text-align: center; color: var(--muted); font-size: 0.85rem; padding: 8px; }
+
+.sep-box { border-top: 1px solid var(--line); padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.sep-title { margin: 0; font-weight: 600; }
+.sep-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.trim-row { grid-template-columns: 52px 1fr 48px; }
+.progress { display: flex; flex-direction: column; gap: 8px; }
+.progress .btn { align-self: flex-start; }
